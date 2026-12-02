@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Tool Scanner</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;background:#0e1014;color:#eef0f5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  .app{max-width:560px;margin:0 auto;padding:12px 14px calc(96px + env(safe-area-inset-bottom))}
+  button{font:inherit;border:0;border-radius:12px;cursor:pointer;color:inherit;transition:transform .08s,filter .15s}
+  button:active:not(:disabled){transform:scale(.97)}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  .hidden{display:none!important}
+
+  .mode{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#1a1d25;padding:5px;border-radius:14px}
+  .mode button{min-height:46px;background:transparent;font-weight:700;font-size:15px;color:#9aa3b2}
+  .mode button.on{background:#2563eb;color:#fff;box-shadow:0 4px 14px rgba(37,99,235,.4)}
+  .mode button#mReturn.on{background:#16a34a;box-shadow:0 4px 14px rgba(22,163,74,.4)}
+
+  .cam{position:relative;margin-top:12px;border-radius:18px;overflow:hidden;background:#000;aspect-ratio:4/3}
+  video{width:100%;height:100%;object-fit:cover;display:block}
+  .reticle{position:absolute;inset:18% 18%;border:3px solid rgba(255,255,255,.75);border-radius:18px;pointer-events:none;box-shadow:0 0 0 999px rgba(0,0,0,.28)}
+  #flash{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .35s;background:#22c55e}
+  #flash.show{opacity:.45;transition:none}
+  #flash.warn{background:#f59e0b}
+  #startBtn{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:16px 26px;background:#2563eb;color:#fff;font-weight:700;font-size:17px;box-shadow:0 8px 22px rgba(37,99,235,.5)}
+  #camMsg{position:absolute;left:0;right:0;bottom:0;padding:10px 14px;background:rgba(0,0,0,.7);font-size:14px;text-align:center;min-height:38px}
+  #torch{position:absolute;right:10px;top:10px;width:46px;height:46px;border-radius:50%;background:rgba(0,0,0,.55);font-size:20px}
+  #torch.on{background:#f59e0b}
+
+  .list-head{display:flex;justify-content:space-between;align-items:center;margin:18px 2px 8px}
+  #clear{background:#272c38;padding:8px 14px;font-size:13px;font-weight:700}
+  ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+  li{display:flex;align-items:center;gap:10px;background:#1a1d25;border-radius:12px;padding:10px 12px;animation:pop .2s ease}
+  li .id{font-weight:800;font-size:18px;letter-spacing:.3px;flex:1}
+  li .n{color:#9aa3b2;font-size:13px;min-width:22px}
+  li button{background:#4a2326;color:#ffb4b4;padding:8px 12px;font-size:13px;font-weight:700}
+  .empty{text-align:center;color:#9aa3b2;padding:22px 0}
+  @keyframes pop{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+
+  .footer{position:fixed;left:0;right:0;bottom:0;padding:12px 14px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(transparent,#0e1014 35%)}
+  #done{display:block;width:100%;max-width:560px;margin:0 auto;min-height:56px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#fff;font-weight:800;font-size:17px;box-shadow:0 8px 22px rgba(22,163,74,.4)}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <div class="mode">
+    <button id="mCheckout" class="on" type="button">Check out / Transfer</button>
+    <button id="mReturn" type="button">Return</button>
+  </div>
+
+  <div class="cam">
+    <video id="video" playsinline muted></video>
+    <div class="reticle"></div>
+    <div id="flash"></div>
+    <button id="torch" class="hidden" type="button" aria-label="Flashlight">🔦</button>
+    <button id="startBtn" type="button">📷 Start camera</button>
+    <div id="camMsg">Tap Start camera, then point at each tool's QR code.</div>
+  </div>
+
+  <div class="list-head">
+    <strong id="count">0 tools scanned</strong>
+    <button id="clear" type="button">Clear all</button>
+  </div>
+  <ul id="list"></ul>
+
+</div>
+
+<div class="footer">
+  <button id="done" type="button" disabled>Scan tools to begin</button>
+</div>
+
+<script>
+(function(){
+  // ====== SETTINGS ======
+  // Your Tool Inventory web app address (the same one your QR codes use).
+  var APP_URL = 'https://script.google.com/macros/s/AKfycbzvwyur1tT2C3dv_BR93gZyLiklk_uh211uJuU29mqcTmH-8u26Xf-LDZS0wF1Hcnpc/exec';
+  // ======================
+
+  var JSQR_URLS = [
+    'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js',
+    'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js',
+    'https://unpkg.com/jsqr@1.4.0/dist/jsQR.js'
+  ];
+  var KEY = 'ktools_scan_v1';
+
+  var $ = function(id){ return document.getElementById(id); };
+  var video = $('video'), flash = $('flash'), camMsg = $('camMsg');
+  var mode = (new URLSearchParams(location.search).get('mode') === 'return') ? 'return' : 'checkout';
+  var items = [];
+  var stream = null, running = false, started = false, detector = null, audio = null;
+  var lastText = '', lastAt = 0, lastTick = 0, torchOn = false;
+  var canvas = document.createElement('canvas');
+  var ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+  // ---------- saved list (survives an accidental reload) ----------
+  function save(){ try { localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), mode: mode, items: items })); } catch(e){} }
+  (function restore(){
+    try {
+      var s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (s && Array.isArray(s.items) && Date.now() - s.t < 12 * 3600 * 1000) {
+        items = s.items.filter(function(x){ return /^T-\d+$/.test(x); });
+        if (items.length && !new URLSearchParams(location.search).get('mode')) mode = s.mode === 'return' ? 'return' : 'checkout';
+      }
+    } catch(e){}
+  })();
+
+  // ---------- helpers ----------
+  function msg(t){ camMsg.textContent = t; }
+  function buzz(p){ try { navigator.vibrate && navigator.vibrate(p); } catch(e){} }
+  function beep(freq, ms){
+    try {
+      if (!audio) return;
+      var o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = freq; g.gain.value = 0.12;
+      o.connect(g); g.connect(audio.destination);
+      o.start(); o.stop(audio.currentTime + ms / 1000);
+    } catch(e){}
+  }
+  function flashScreen(warn){
+    flash.className = 'show' + (warn ? ' warn' : '');
+    requestAnimationFrame(function(){ requestAnimationFrame(function(){ flash.className = warn ? 'warn' : ''; }); });
+  }
+
+  // Accepts a QR URL (...?tool=T-001), "T-001", "T001" or "1"
+  function toolIdFrom(text){
+    var t = String(text || '').trim();
+    var m = t.match(/[?&]tool=([^&#]+)/i);
+    if (m) { try { t = decodeURIComponent(m[1]); } catch(e){ t = m[1]; } }
+    t = t.trim().toUpperCase();
+    if (/^\d+$/.test(t)) return 'T-' + String(Number(t)).padStart(3, '0');
+    var k = t.match(/^T-?(\d+)$/);
+    return k ? 'T-' + String(Number(k[1])).padStart(3, '0') : '';
+  }
+
+  // ---------- list ----------
+  function render(){
+    var ul = $('list');
+    ul.innerHTML = '';
+    if (!items.length) {
+      ul.innerHTML = '<div class="empty">No tools scanned yet.</div>';
+    }
+    items.slice().reverse().forEach(function(id, i){
+      var li = document.createElement('li');
+      var n = document.createElement('span'); n.className = 'n'; n.textContent = (items.length - i) + '.';
+      var s = document.createElement('span'); s.className = 'id'; s.textContent = id;
+      var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Remove';
+      b.onclick = function(){ items = items.filter(function(x){ return x !== id; }); save(); render(); };
+      li.appendChild(n); li.appendChild(s); li.appendChild(b);
+      ul.appendChild(li);
+    });
+    $('count').textContent = items.length + (items.length === 1 ? ' tool scanned' : ' tools scanned');
+    var d = $('done');
+    d.disabled = items.length === 0;
+    d.textContent = items.length
+      ? 'Done — send ' + items.length + (items.length === 1 ? ' tool' : ' tools') + ' to app'
+      : 'Scan tools to begin';
+    $('mCheckout').classList.toggle('on', mode === 'checkout');
+    $('mReturn').classList.toggle('on', mode === 'return');
+  }
+
+  function handleCode(text){
+    var now = Date.now();
+    if (text === lastText && now - lastAt < 1800) return;   // same code still in view
+    lastText = text; lastAt = now;
+
+    var id = toolIdFrom(text);
+    if (!id) { msg('Not a tool QR code.'); flashScreen(true); beep(220, 180); buzz([80, 50, 80]); return; }
+    if (items.indexOf(id) !== -1) { msg(id + ' is already in the list.'); flashScreen(true); beep(330, 120); buzz(40); return; }
+
+    items.push(id); save(); render();
+    msg('Added ' + id + ' — keep scanning, or tap Done.');
+    flashScreen(false); beep(880, 90); buzz(60);
+  }
+
+  // ---------- decoding ----------
+  function loadJsQR(cb){
+    if (window.jsQR) return cb(true);
+    var i = 0;
+    (function next(){
+      if (i >= JSQR_URLS.length) return cb(false);
+      var s = document.createElement('script');
+      s.src = JSQR_URLS[i++];
+      s.onload = function(){ window.jsQR ? cb(true) : next(); };
+      s.onerror = function(){ s.remove(); next(); };
+      document.head.appendChild(s);
+    })();
+  }
+
+  function setupDecoder(cb){
+    // Prefer the phone's built-in detector when it exists (fast, low battery use)
+    if ('BarcodeDetector' in window) {
+      try {
+        Promise.resolve(BarcodeDetector.getSupportedFormats ? BarcodeDetector.getSupportedFormats() : ['qr_code'])
+          .then(function(f){
+            if (f.indexOf('qr_code') !== -1) { detector = new BarcodeDetector({ formats: ['qr_code'] }); cb(true); }
+            else loadJsQR(cb);
+          })
+          .catch(function(){ loadJsQR(cb); });
+        return;
+      } catch(e){}
+    }
+    loadJsQR(cb);
+  }
+
+  function decodeFrame(){
+    if (detector) {
+      return detector.detect(video).then(function(r){ return r && r[0] ? r[0].rawValue : ''; }).catch(function(){ return ''; });
+    }
+    var w = 640, h = Math.round(w * video.videoHeight / video.videoWidth);
+    if (!h) return Promise.resolve('');
+    canvas.width = w; canvas.height = h;
+    ctx.drawImage(video, 0, 0, w, h);
+    var r = window.jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
+    return Promise.resolve(r && r.data ? r.data : '');
+  }
+
+  function loop(ts){
+    if (!running) return;
+    requestAnimationFrame(loop);
+    if (video.readyState < 2 || ts - lastTick < 90) return;   // ~11 scans/second
+    lastTick = ts;
+    decodeFrame().then(function(text){ if (text && running) handleCode(text); });
+  }
+
+  // ---------- camera ----------
+  function startCamera(){
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      msg('This browser cannot open the camera. Try Safari (iPhone) or Chrome (Android).');
+      return;
+    }
+    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume && audio.resume(); } catch(e){}
+    $('startBtn').classList.add('hidden');
+    msg('Starting camera…');
+
+    navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    }).then(function(s){
+      stream = s; video.srcObject = s;
+      return video.play();
+    }).then(function(){
+      setupTorch();
+      setupDecoder(function(ok){
+        if (!ok) { msg('Scanner could not load. Check your signal and reload.'); return; }
+        started = true; running = true;
+        msg('Point at a tool QR code.');
+        requestAnimationFrame(loop);
+      });
+    }).catch(function(err){
+      $('startBtn').classList.remove('hidden');
+      $('startBtn').textContent = '📷 Try again';
+      msg(err && err.name === 'NotAllowedError'
+        ? 'Camera is blocked. Allow camera access for this site in your browser settings, then tap Try again.'
+        : 'Could not start the camera.');
+    });
+  }
+
+  function stopCamera(){
+    running = false;
+    if (stream) { stream.getTracks().forEach(function(t){ t.stop(); }); stream = null; }
+    video.srcObject = null;
+  }
+
+  function setupTorch(){
+    try {
+      var track = stream.getVideoTracks()[0];
+      var caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (caps && caps.torch) {
+        var b = $('torch'); b.classList.remove('hidden');
+        torchOn = false; b.classList.remove('on');
+        b.onclick = function(){
+          torchOn = !torchOn;
+          track.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(function(){});
+          b.classList.toggle('on', torchOn);
+        };
+      }
+    } catch(e){}
+  }
+
+  // Release the camera when the tab is hidden; resume when back
+  document.addEventListener('visibilitychange', function(){
+    if (document.hidden) { if (started) stopCamera(); }
+    else if (started) { started = false; startCamera(); }
+  });
+
+  // ---------- buttons ----------
+  $('startBtn').onclick = startCamera;
+  $('mCheckout').onclick = function(){ mode = 'checkout'; save(); render(); };
+  $('mReturn').onclick = function(){ mode = 'return'; save(); render(); };
+  $('clear').onclick = function(){
+    if (!items.length) return;
+    if (confirm('Remove all ' + items.length + ' scanned tools?')) { items = []; save(); render(); msg('List cleared.'); }
+  };
+  $('done').onclick = function(){
+    if (!items.length) return;
+    var url = APP_URL + '?batch=' + encodeURIComponent(items.join(',')) + '&mode=' + mode;
+    try { localStorage.removeItem(KEY); } catch(e){}
+    stopCamera();
+    location.href = url;
+  };
+
+  render();
+})();
+</script>
+</body>
+</html>
